@@ -165,6 +165,15 @@ Fixes are in the current code at the same locations.
 
 ---
 
+## Cache invalidation bug
+
+### 25. Usage report cache not invalidated on room creation
+- **File:** `app/routers/rooms.py:42-57` (`create_room`)
+- **Bug:** `create_room` committed the new room but never called `cache.invalidate_report(admin.org_id)`. `GET /admin/usage-report` caches its result per `(org_id, from, to)` (`app/cache.py:8-22`); if a report for a date range was already cached before a new room was created, that cached response kept omitting the new room (even at its correct 0-booking count) until an unrelated booking create/cancel happened to invalidate the org's report cache. Spec: the usage report must reflect the current state **immediately** (rule 12).
+- **Fix:** `create_room` now calls `cache.invalidate_report(admin.org_id)` after commit, same as booking create/cancel already do.
+
+---
+
 ## Verification
 
 All fixes were verified black-box against a running server: 57 assertions covering
