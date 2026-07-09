@@ -2,6 +2,7 @@
 from datetime import datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import cache
@@ -10,7 +11,6 @@ from ..database import get_db
 from ..errors import AppError
 from ..models import Booking, Room, User
 from ..schemas import RoomCreateRequest
-from ..services import stats
 from ..timeutils import iso_utc
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
@@ -66,14 +66,17 @@ def availability(
 ):
     room = _get_org_room(db, room_id, user.org_id)
 
-    cached = cache.get_availability(room.id, date)
-    if cached is not None:
-        return cached
-
     try:
         day = datetime.strptime(date, "%Y-%m-%d").date()
     except ValueError:
         raise AppError(400, "INVALID_BOOKING_WINDOW", "Invalid date")
+
+    # Key the cache by the canonical date so invalidation (which uses
+    # date.isoformat()) always hits, even for non-padded input dates.
+    cache_key = day.isoformat()
+    cached = cache.get_availability(room.id, cache_key)
+    if cached is not None:
+        return cached
 
     day_start = datetime.combine(day, time.min)
     day_end = day_start + timedelta(days=1)
@@ -96,7 +99,7 @@ def availability(
             for b in bookings
         ],
     }
-    cache.set_availability(room.id, date, result)
+    cache.set_availability(room.id, cache_key, result)
     return result
 
 
@@ -107,9 +110,18 @@ def room_stats(
     user: User = Depends(get_current_user),
 ):
     room = _get_org_room(db, room_id, user.org_id)
-    current = stats.get(room.id)
+    # Derived straight from the bookings table so the numbers always match
+    # what the bookings themselves imply, across restarts and concurrency.
+    count, revenue = (
+        db.query(
+            func.count(Booking.id),
+            func.coalesce(func.sum(Booking.price_cents), 0),
+        )
+        .filter(Booking.room_id == room.id, Booking.status == "confirmed")
+        .first()
+    )
     return {
         "room_id": room.id,
-        "total_confirmed_bookings": current["count"],
-        "total_revenue_cents": current["revenue"],
+        "total_confirmed_bookings": count,
+        "total_revenue_cents": revenue,
     }
