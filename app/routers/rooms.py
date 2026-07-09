@@ -66,14 +66,17 @@ def availability(
 ):
     room = _get_org_room(db, room_id, user.org_id)
 
-    cached = cache.get_availability(room.id, date)
-    if cached is not None:
-        return cached
-
     try:
         day = datetime.strptime(date, "%Y-%m-%d").date()
     except ValueError:
         raise AppError(400, "INVALID_BOOKING_WINDOW", "Invalid date")
+
+    # Key the cache by the canonical date so invalidation (which uses
+    # date.isoformat()) always hits, even for non-padded input dates.
+    cache_key = day.isoformat()
+    cached = cache.get_availability(room.id, cache_key)
+    if cached is not None:
+        return cached
 
     day_start = datetime.combine(day, time.min)
     day_end = day_start + timedelta(days=1)
@@ -96,7 +99,7 @@ def availability(
             for b in bookings
         ],
     }
-    cache.set_availability(room.id, date, result)
+    cache.set_availability(room.id, cache_key, result)
     return result
 
 
